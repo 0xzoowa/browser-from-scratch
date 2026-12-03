@@ -80,11 +80,14 @@ class URL:
                 )
 
                 s.connect(socket_key)
+
+                if self.scheme == "https":
+                    ctx = ssl.create_default_context()
+                    s = ctx.wrap_socket(s, server_hostname=self.host)
+                    
                 sockets[socket_key] = s
 
-            if self.scheme == "https":
-                ctx = ssl.create_default_context()
-                s = ctx.wrap_socket(s, server_hostname=self.host)
+
             
             request = "GET {} HTTP/{}\r\n".format(self.path, version)
 
@@ -113,12 +116,20 @@ class URL:
             
 
             with response:
-                cl = response_headers.get("content-length")
-                if cl and cl.isdigit():
-                    content = response.read(int(cl)) 
+                
+                transfer_encoding = response_headers.get(
+                    "transfer-encoding", ""
+                ).lower()
+
+                if "chunked" in transfer_encoding:
+                    content = read_chunked(response)
                 else:
-                    print("ENTERING ELSE BLOCK - WAITING ON READ()...")
-                    content = response.read() #response.read() does not return until the socket closes
+                    cl = response_headers.get("content-length")
+                    if cl and cl.isdigit():
+                        content = response.read(int(cl)) 
+                    else:
+                        print("ENTERING ELSE BLOCK - WAITING ON READ()...")
+                        content = response.read() #response.read() does not return until the socket closes
 
                 if response_headers.get("content-encoding") == "gzip":
                     content = gzip.decompress(content)
@@ -142,7 +153,7 @@ class URL:
                     )
 
                 new_url = URL(location)
-                new_url.view_source = self.view_source
+                # new_url.view_source = self.view_source
 
                 return new_url.request(version, redirect_count + 1)   
  
@@ -155,6 +166,37 @@ class URL:
                     cache[cache_key] = (expires, body)
                     
             return body
+
+
+def read_chunked(response):
+
+   # 4\r\n
+   # Wiki\r\n
+   # 5\r\n
+   # pedia\r\n
+   # 0\r\n
+   # \r\n
+
+    content = b""
+
+    while True:
+        line = response.readline()
+
+        # convert hexadecimal size to an integer
+        chunk_size = int(line.strip(), 16)
+
+        if chunk_size == 0:
+            break
+        chunk = response.read(chunk_size)
+        content += chunk
+
+        # consume the crlf after the chunk
+        response.read(2)
+
+    # consume final crlf after the zero-sized chunk
+    response.read(2)
+
+    return content
 
 def get_cache_lifetime(cache_control):
 
